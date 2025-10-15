@@ -1,0 +1,316 @@
+from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Date, Numeric
+from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import relationship, sessionmaker
+import os
+from datetime import datetime
+import json
+
+Base = declarative_base()
+
+# Задание 1: Модели SQLAlchemy
+class Publisher(Base):
+    __tablename__ = 'publisher'
+    
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False)
+    
+    books = relationship("Book", back_populates="publisher")
+    
+    def __repr__(self):
+        return f"Publisher(id={self.id}, name='{self.name}')"
+
+class Book(Base):
+    __tablename__ = 'book'
+    
+    id = Column(Integer, primary_key=True)
+    title = Column(String(200), nullable=False)
+    id_publisher = Column(Integer, ForeignKey('publisher.id'))
+    
+    publisher = relationship("Publisher", back_populates="books")
+    stocks = relationship("Stock", back_populates="book")
+    
+    def __repr__(self):
+        return f"Book(id={self.id}, title='{self.title}', publisher_id={self.id_publisher})"
+
+class Shop(Base):
+    __tablename__ = 'shop'
+    
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), nullable=False)
+    
+    stocks = relationship("Stock", back_populates="shop")
+    
+    def __repr__(self):
+        return f"Shop(id={self.id}, name='{self.name}')"
+
+class Stock(Base):
+    __tablename__ = 'stock'
+    
+    id = Column(Integer, primary_key=True)
+    id_book = Column(Integer, ForeignKey('book.id'))
+    id_shop = Column(Integer, ForeignKey('shop.id'))
+    count = Column(Integer, default=0)
+    
+    book = relationship("Book", back_populates="stocks")
+    shop = relationship("Shop", back_populates="stocks")
+    sales = relationship("Sale", back_populates="stock")
+    
+    def __repr__(self):
+        return f"Stock(id={self.id}, book_id={self.id_book}, shop_id={self.id_shop}, count={self.count})"
+
+class Sale(Base):
+    __tablename__ = 'sale'
+    
+    id = Column(Integer, primary_key=True)
+    price = Column(Numeric(10, 2), nullable=False)
+    date_sale = Column(Date, nullable=False)
+    id_stock = Column(Integer, ForeignKey('stock.id'))
+    count = Column(Integer, default=1)
+    
+    stock = relationship("Stock", back_populates="sales")
+    
+    def __repr__(self):
+        return f"Sale(id={self.id}, price={self.price}, date='{self.date_sale}', stock_id={self.id_stock})"
+
+class DatabaseManager:
+    def __init__(self):
+        # Параметры подключения (лучше вынести в переменные окружения)
+        self.db_user = os.getenv('DB_USER', 'postgres')
+        self.db_password = os.getenv('DB_PASSWORD', 'password')
+        self.db_host = os.getenv('DB_HOST', 'localhost')
+        self.db_port = os.getenv('DB_PORT', '5432')
+        self.db_name = os.getenv('DB_NAME', 'book_publishers_db')
+        
+        self.engine = create_engine(
+            f'postgresql://{self.db_user}:{self.db_password}@{self.db_host}:{self.db_port}/{self.db_name}'
+        )
+        self.Session = sessionmaker(bind=self.engine)
+        
+    def create_tables(self):
+        """Создание таблиц в БД"""
+        Base.metadata.create_all(self.engine)
+        print("✅ Таблицы успешно созданы")
+    
+    def get_publisher_sales(self, publisher_input):
+        """
+        Задание 2: Запрос выборки магазинов, продающих целевого издателя
+        """
+        session = self.Session()
+        
+        try:
+            # Определяем, введен ли ID или имя издателя
+            if publisher_input.isdigit():
+                # Поиск по ID
+                publisher = session.query(Publisher).filter(Publisher.id == int(publisher_input)).first()
+            else:
+                # Поиск по имени
+                publisher = session.query(Publisher).filter(Publisher.name.ilike(f'%{publisher_input}%')).first()
+            
+            if not publisher:
+                print(f"❌ Издатель '{publisher_input}' не найден")
+                return
+            
+            print(f"\n📚 Продажи книг издателя: {publisher.name} (ID: {publisher.id})")
+            print("=" * 80)
+            
+            # Запрос для получения данных о продажах
+            query = (
+                session.query(
+                    Book.title,
+                    Shop.name,
+                    Sale.price,
+                    Sale.date_sale
+                )
+                .select_from(Publisher)
+                .join(Book, Publisher.id == Book.id_publisher)
+                .join(Stock, Book.id == Stock.id_book)
+                .join(Shop, Stock.id_shop == Shop.id)
+                .join(Sale, Stock.id == Sale.id_stock)
+                .filter(Publisher.id == publisher.id)
+                .order_by(Sale.date_sale.desc())
+            )
+            
+            results = query.all()
+            
+            if not results:
+                print("❌ Нет данных о продажах для этого издателя")
+                return
+            
+            print(f"{'Название книги':<30} | {'Магазин':<15} | {'Цена':<8} | {'Дата продажи'}")
+            print("-" * 80)
+            
+            for book_title, shop_name, price, date_sale in results:
+                print(f"{book_title:<30} | {shop_name:<15} | {price:<8} | {date_sale.strftime('%d-%m-%Y')}")
+                
+        finally:
+            session.close()
+    
+    def load_test_data(self, json_file_path='fixtures/test_data.json'):
+        """
+        Задание 3: Загрузка тестовых данных из JSON файла
+        """
+        try:
+            with open(json_file_path, 'r', encoding='utf-8') as f:
+                test_data = json.load(f)
+        except FileNotFoundError:
+            print(f"❌ Файл {json_file_path} не найден")
+            return
+        except json.JSONDecodeError as e:
+            print(f"❌ Ошибка чтения JSON: {e}")
+            return
+        
+        session = self.Session()
+        
+        try:
+            # Загрузка издателей
+            publishers_data = test_data.get('publishers', [])
+            publishers_map = {}
+            for pub_data in publishers_data:
+                publisher = Publisher(id=pub_data['id'], name=pub_data['name'])
+                session.add(publisher)
+                publishers_map[pub_data['id']] = publisher
+            
+            # Загрузка магазинов
+            shops_data = test_data.get('shops', [])
+            shops_map = {}
+            for shop_data in shops_data:
+                shop = Shop(id=shop_data['id'], name=shop_data['name'])
+                session.add(shop)
+                shops_map[shop_data['id']] = shop
+            
+            # Загрузка книг
+            books_data = test_data.get('books', [])
+            books_map = {}
+            for book_data in books_data:
+                book = Book(
+                    id=book_data['id'],
+                    title=book_data['title'],
+                    id_publisher=book_data['publisher_id']
+                )
+                session.add(book)
+                books_map[book_data['id']] = book
+            
+            # Загрузка остатков
+            stocks_data = test_data.get('stocks', [])
+            stocks_map = {}
+            for stock_data in stocks_data:
+                stock = Stock(
+                    id=stock_data['id'],
+                    id_book=stock_data['book_id'],
+                    id_shop=stock_data['shop_id'],
+                    count=stock_data['count']
+                )
+                session.add(stock)
+                stocks_map[stock_data['id']] = stock
+            
+            # Загрузка продаж
+            sales_data = test_data.get('sales', [])
+            for sale_data in sales_data:
+                # Преобразование строки даты в объект datetime
+                date_sale = datetime.strptime(sale_data['date_sale'], '%Y-%m-%d').date()
+                sale = Sale(
+                    id=sale_data['id'],
+                    price=sale_data['price'],
+                    date_sale=date_sale,
+                    id_stock=sale_data['stock_id'],
+                    count=sale_data.get('count', 1)
+                )
+                session.add(sale)
+            
+            session.commit()
+            print("✅ Тестовые данные успешно загружены")
+            
+        except Exception as e:
+            session.rollback()
+            print(f"❌ Ошибка при загрузке тестовых данных: {e}")
+        finally:
+            session.close()
+
+def create_test_data_file():
+    """
+    Создание тестового JSON файла с данными
+    """
+    test_data = {
+        "publishers": [
+            {"id": 1, "name": "Пушкин"},
+            {"id": 2, "name": "Достоевский"},
+            {"id": 3, "name": "Толстой"}
+        ],
+        "shops": [
+            {"id": 1, "name": "Буквоед"},
+            {"id": 2, "name": "Лабиринт"},
+            {"id": 3, "name": "Книжный дом"}
+        ],
+        "books": [
+            {"id": 1, "title": "Капитанская дочка", "publisher_id": 1},
+            {"id": 2, "title": "Руслан и Людмила", "publisher_id": 1},
+            {"id": 3, "title": "Евгений Онегин", "publisher_id": 1},
+            {"id": 4, "title": "Преступление и наказание", "publisher_id": 2},
+            {"id": 5, "title": "Идиот", "publisher_id": 2},
+            {"id": 6, "title": "Война и мир", "publisher_id": 3},
+            {"id": 7, "title": "Анна Каренина", "publisher_id": 3}
+        ],
+        "stocks": [
+            {"id": 1, "book_id": 1, "shop_id": 1, "count": 10},
+            {"id": 2, "book_id": 1, "shop_id": 2, "count": 5},
+            {"id": 3, "book_id": 2, "shop_id": 1, "count": 8},
+            {"id": 4, "book_id": 3, "shop_id": 3, "count": 12},
+            {"id": 5, "book_id": 4, "shop_id": 2, "count": 6},
+            {"id": 6, "book_id": 5, "shop_id": 1, "count": 4},
+            {"id": 7, "book_id": 6, "shop_id": 3, "count": 7},
+            {"id": 8, "book_id": 7, "shop_id": 2, "count": 9}
+        ],
+        "sales": [
+            {"id": 1, "price": 600.00, "date_sale": "2024-11-09", "stock_id": 1, "count": 1},
+            {"id": 2, "price": 500.00, "date_sale": "2024-11-08", "stock_id": 3, "count": 1},
+            {"id": 3, "price": 580.00, "date_sale": "2024-11-05", "stock_id": 2, "count": 1},
+            {"id": 4, "price": 490.00, "date_sale": "2024-11-02", "stock_id": 4, "count": 1},
+            {"id": 5, "price": 600.00, "date_sale": "2024-10-26", "stock_id": 1, "count": 1},
+            {"id": 6, "price": 650.00, "date_sale": "2024-10-20", "stock_id": 5, "count": 1},
+            {"id": 7, "price": 550.00, "date_sale": "2024-10-15", "stock_id": 6, "count": 1},
+            {"id": 8, "price": 700.00, "date_sale": "2024-10-10", "stock_id": 7, "count": 1}
+        ]
+    }
+    
+    # Создаем папку fixtures если её нет
+    os.makedirs('fixtures', exist_ok=True)
+    
+    with open('fixtures/test_data.json', 'w', encoding='utf-8') as f:
+        json.dump(test_data, f, ensure_ascii=False, indent=2)
+    
+    print("✅ Тестовый файл данных создан: fixtures/test_data.json")
+
+def main():
+    db_manager = DatabaseManager()
+    
+    while True:
+        print("\n📖 СИСТЕМА УПРАВЛЕНИЯ КНИЖНЫМИ ПРОДАЖАМИ")
+        print("1. Создать таблицы БД")
+        print("2. Загрузить тестовые данные")
+        print("3. Найти продажи по издателю")
+        print("4. Создать тестовый файл данных")
+        print("5. Выйти")
+        
+        choice = input("\nВыберите действие: ").strip()
+        
+        if choice == '1':
+            db_manager.create_tables()
+        elif choice == '2':
+            db_manager.load_test_data()
+        elif choice == '3':
+            publisher_input = input("Введите имя или ID издателя: ").strip()
+            if publisher_input:
+                db_manager.get_publisher_sales(publisher_input)
+            else:
+                print("❌ Введите имя или ID издателя")
+        elif choice == '4':
+            create_test_data_file()
+        elif choice == '5':
+            print("👋 До свидания!")
+            break
+        else:
+            print("❌ Неверный выбор")
+
+if __name__ == "__main__":
+    # Перед запуском установите переменные окружения или измените параметры в DatabaseManager
+    main()
